@@ -242,8 +242,9 @@ function getFewShotExamples(tier: 'exceptional' | 'strong' | 'moderate' | 'explo
 /**
  * Builds the system prompt establishing voice, constraints, and quality standards.
  * Used by OpenAI, Anthropic, and LM Studio (chat-based APIs).
+ * Exported for use by cache generation script.
  */
-function buildSystemPrompt(total: number): string {
+export function buildSystemPrompt(total: number): string {
   const { instruction } = getToneTier(total);
 
   return `You are a sophisticated concierge for an exclusive event discovery platform. Craft personalized, compelling explanations for why specific events match individual users.
@@ -264,8 +265,9 @@ Respond with only the explanation sentence, nothing else.`;
 /**
  * Builds the user prompt with rich context for generating personalized explanations.
  * Includes the scoring formula breakdown so LLM understands WHY the score is what it is.
+ * Exported for use by cache generation script.
  */
-function buildPrompt(user: User, event: Event, breakdown: ScoreBreakdown, total: number): string {
+export function buildPrompt(user: User, event: Event, breakdown: ScoreBreakdown, total: number): string {
   const { tier } = getToneTier(total);
 
   // Calculate weighted contributions to help LLM understand what drove the score

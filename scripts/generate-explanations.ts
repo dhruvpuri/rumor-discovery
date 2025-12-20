@@ -23,6 +23,7 @@ import { EVENTS, getAllEvents } from '../src/lib/data/events';
 import { calculateAllSignals } from '../src/lib/scoring/signals';
 import { calculateFinalScore } from '../src/lib/scoring/engine';
 import { generateTemplateExplanation } from '../src/lib/llm/templates';
+import { buildPrompt, buildSystemPrompt } from '../src/lib/llm/client';
 import { User, Event, ScoreBreakdown } from '../src/lib/types';
 
 interface CacheEntry {
@@ -41,12 +42,7 @@ function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function buildPrompt(user: User, event: Event, breakdown: ScoreBreakdown, total: number): string {
-  return `Write ONE sentence (max 15 words) explaining why "${event.title}" matches ${user.name} (${user.role}).
-Score: ${total}%. Role match: ${breakdown.audience === 1 ? 'Yes' : 'No'}. Same city: ${breakdown.location === 1 ? 'Yes' : 'No'}.`;
-}
-
-async function callGemini(prompt: string): Promise<string> {
+async function callGemini(prompt: string, systemPrompt: string): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY not set');
@@ -61,8 +57,9 @@ async function callGemini(prompt: string): Promise<string> {
         'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 100, temperature: 0.7 },
+        generationConfig: { maxOutputTokens: 60, temperature: 0.7 },
       }),
       signal: AbortSignal.timeout(10000),
     }
@@ -92,7 +89,8 @@ async function generateExplanation(
 
   try {
     const prompt = buildPrompt(user, event, breakdown, total);
-    const response = await callGemini(prompt);
+    const systemPrompt = buildSystemPrompt(total);
+    const response = await callGemini(prompt, systemPrompt);
     if (response.trim()) {
       return response.trim();
     }
