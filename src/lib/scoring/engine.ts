@@ -50,10 +50,13 @@ export async function scoreUserForEvent(
 /**
  * Score all events for a user, sorted by score descending.
  *
+ * For local LLM providers (lmstudio), only generates LLM explanations for top 5 matches
+ * to avoid overwhelming the local model with parallel requests.
+ *
  * @param user - The user to find matches for
  * @param events - List of events to score
  * @param apiKey - Optional user-provided API key for LLM explanations
- * @param apiProvider - Which LLM provider to use (gemini, openai, anthropic)
+ * @param apiProvider - Which LLM provider to use (gemini, openai, anthropic, lmstudio)
  */
 export async function scoreAllMatches(
   user: User,
@@ -61,6 +64,40 @@ export async function scoreAllMatches(
   apiKey?: string,
   apiProvider?: ApiProvider
 ): Promise<MatchResult[]> {
+  const isLocalLLM = apiProvider === 'lmstudio';
+
+  console.log(`[Scoring] Provider: ${apiProvider}, isLocalLLM: ${isLocalLLM}, hasApiKey: ${!!apiKey}`);
+
+  if (isLocalLLM && apiKey) {
+    console.log('[Scoring] Using LOCAL LLM path - top 5 only, sequential');
+    // For local LLMs: first calculate scores without explanations, then only
+    // generate LLM explanations for top 5 matches (sequentially to avoid queue)
+    const scoredEvents = events.map(event => {
+      const breakdown = calculateAllSignals(user, event);
+      const total = calculateFinalScore(breakdown);
+      return { event, breakdown, total };
+    }).sort((a, b) => b.total - a.total);
+
+    const results: MatchResult[] = [];
+
+    // Process top 5 with LLM (sequentially)
+    for (let i = 0; i < Math.min(5, scoredEvents.length); i++) {
+      const { event, breakdown, total } = scoredEvents[i];
+      const explanation = await generateExplanation(user, event, breakdown, total, apiKey, apiProvider);
+      results.push({ event, score: { total, breakdown }, explanation });
+    }
+
+    // Process rest without LLM (use cache/template)
+    for (let i = 5; i < scoredEvents.length; i++) {
+      const { event, breakdown, total } = scoredEvents[i];
+      const explanation = await generateExplanation(user, event, breakdown, total); // No API key = use cache/template
+      results.push({ event, score: { total, breakdown }, explanation });
+    }
+
+    return results;
+  }
+
+  // For cloud providers: parallel is fine
   const matches = await Promise.all(events.map(e => scoreMatch(user, e, apiKey, apiProvider)));
   return matches.sort((a, b) => b.score.total - a.score.total);
 }

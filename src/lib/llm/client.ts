@@ -2,7 +2,7 @@ import { User, Event, ScoreBreakdown } from '../types';
 import { generateTemplateExplanation } from './templates';
 import { getCachedExplanation } from '../data/explanations-cache';
 
-export type ApiProvider = 'gemini' | 'openai' | 'anthropic';
+export type ApiProvider = 'gemini' | 'openai' | 'anthropic' | 'lmstudio';
 
 // Track API key errors to show user feedback
 let lastApiKeyError: string | null = null;
@@ -27,7 +27,7 @@ function handleApiError(status: number, errorMessage: string): void {
   }
 }
 
-async function callGemini(prompt: string, apiKey: string): Promise<string> {
+async function callGemini(prompt: string, apiKey: string, systemPrompt: string): Promise<string> {
   const res = await fetch(
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent',
     {
@@ -37,8 +37,9 @@ async function callGemini(prompt: string, apiKey: string): Promise<string> {
         'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 100, temperature: 0.7 },
+        generationConfig: { maxOutputTokens: 60, temperature: 0.7 },
       }),
       signal: AbortSignal.timeout(10000),
     }
@@ -55,7 +56,7 @@ async function callGemini(prompt: string, apiKey: string): Promise<string> {
   return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
 }
 
-async function callOpenAI(prompt: string, apiKey: string): Promise<string> {
+async function callOpenAI(prompt: string, apiKey: string, systemPrompt: string): Promise<string> {
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -65,10 +66,10 @@ async function callOpenAI(prompt: string, apiKey: string): Promise<string> {
     body: JSON.stringify({
       model: 'gpt-4o-mini',
       messages: [
-        { role: 'system', content: 'Respond with exactly one sentence, max 15 words.' },
+        { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt },
       ],
-      max_tokens: 50,
+      max_tokens: 60,
       temperature: 0.7,
     }),
     signal: AbortSignal.timeout(10000),
@@ -85,7 +86,7 @@ async function callOpenAI(prompt: string, apiKey: string): Promise<string> {
   return data.choices?.[0]?.message?.content || '';
 }
 
-async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
+async function callAnthropic(prompt: string, apiKey: string, systemPrompt: string): Promise<string> {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -95,9 +96,10 @@ async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
     },
     body: JSON.stringify({
       model: 'claude-3-haiku-20240307',
-      max_tokens: 50,
+      max_tokens: 60,
+      system: systemPrompt,
       messages: [
-        { role: 'user', content: `Respond with exactly one sentence, max 15 words.\n\n${prompt}` },
+        { role: 'user', content: prompt },
       ],
     }),
     signal: AbortSignal.timeout(10000),
@@ -114,21 +116,213 @@ async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
   return data.content?.[0]?.text || '';
 }
 
-async function callLLM(prompt: string, apiKey: string, provider: ApiProvider): Promise<string> {
+async function callLMStudio(prompt: string, systemPrompt: string): Promise<string> {
+  // LM Studio runs OpenAI-compatible API at localhost:1234
+  // Simplified system prompt for local models that may struggle with complex instructions
+  const localSystemPrompt = `${systemPrompt}
+
+CRITICAL: Output ONLY the explanation sentence. No reasoning, no thinking tags, no preamble.`;
+
+  const res = await fetch('http://localhost:1234/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'local-model', // LM Studio ignores this, uses loaded model
+      messages: [
+        { role: 'system', content: localSystemPrompt },
+        { role: 'user', content: prompt },
+      ],
+      max_tokens: 100,
+      temperature: 0.7,
+    }),
+    signal: AbortSignal.timeout(120000), // 2 min timeout for local models
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    if (res.status === 0 || errorData?.error?.message?.includes('ECONNREFUSED')) {
+      lastApiKeyError = 'LM Studio not running - start it at localhost:1234';
+    } else {
+      handleApiError(res.status, errorData?.error?.message || `HTTP ${res.status}`);
+    }
+    throw new Error(lastApiKeyError || 'LM Studio error');
+  }
+
+  lastApiKeyError = null;
+  const data = await res.json();
+  let content = data.choices?.[0]?.message?.content || '';
+
+  // Qwen3 models output <think>...</think> tags - strip them
+  // First: complete tags with closing </think>
+  content = content.replace(/<think>[\s\S]*?<\/think>/g, '');
+  // Second: incomplete tags (response cut off before closing tag)
+  content = content.replace(/<think>[\s\S]*/g, '');
+  content = content.trim();
+
+  return content;
+}
+
+async function callLLM(prompt: string, apiKey: string, provider: ApiProvider, systemPrompt: string): Promise<string> {
   switch (provider) {
     case 'openai':
-      return callOpenAI(prompt, apiKey);
+      return callOpenAI(prompt, apiKey, systemPrompt);
     case 'anthropic':
-      return callAnthropic(prompt, apiKey);
+      return callAnthropic(prompt, apiKey, systemPrompt);
+    case 'lmstudio':
+      return callLMStudio(prompt, systemPrompt); // No API key needed for local
     case 'gemini':
     default:
-      return callGemini(prompt, apiKey);
+      return callGemini(prompt, apiKey, systemPrompt);
   }
 }
 
+// ============================================================================
+// PROMPT ENGINEERING: Tone Calibration & Few-Shot Examples
+// ============================================================================
+
+/**
+ * Determines the appropriate tone tier based on match score.
+ * Higher scores warrant more enthusiastic, confident language.
+ */
+function getToneTier(total: number): { tier: 'exceptional' | 'strong' | 'moderate' | 'exploratory'; instruction: string } {
+  if (total >= 80) {
+    return {
+      tier: 'exceptional',
+      instruction: 'Use confident, enthusiastic language. This is a standout match worth highlighting.'
+    };
+  } else if (total >= 60) {
+    return {
+      tier: 'strong',
+      instruction: 'Use warm, assured language. This is a solid recommendation.'
+    };
+  } else if (total >= 40) {
+    return {
+      tier: 'moderate',
+      instruction: 'Use balanced, honest language. Acknowledge partial alignment without overselling.'
+    };
+  } else {
+    return {
+      tier: 'exploratory',
+      instruction: 'Use candid, transparent language. Frame as discovery opportunity, not strong match.'
+    };
+  }
+}
+
+/**
+ * Returns calibrated few-shot examples based on the match tier.
+ * Examples demonstrate the expected tone and quality for each score range.
+ */
+function getFewShotExamples(tier: 'exceptional' | 'strong' | 'moderate' | 'exploratory'): string {
+  const exampleSets = {
+    exceptional: `EXAMPLES (match this quality):
+- "A rare convergence of your design expertise and hospitality innovation, hosted in your city."
+- "Curated specifically for creative directors exploring luxury brand partnerships."`,
+
+    strong: `EXAMPLES (match this quality):
+- "Strong alignment between your fashion background and this emerging designer showcase."
+- "Relevant to your work in brand strategy, featuring speakers from adjacent industries."`,
+
+    moderate: `EXAMPLES (match this quality):
+- "Some overlap with your interests, offering a window into the wellness hospitality space."
+- "Partial alignment with your background, worth exploring if the topic intrigues you."`,
+
+    exploratory: `EXAMPLES (match this quality):
+- "Outside your usual focus, but could offer fresh perspective on emerging trends."
+- "A stretch from your core interests, best suited if actively expanding horizons."`
+  };
+
+  return exampleSets[tier];
+}
+
+/**
+ * Builds the system prompt establishing voice, constraints, and quality standards.
+ * Used by OpenAI, Anthropic, and LM Studio (chat-based APIs).
+ */
+function buildSystemPrompt(total: number): string {
+  const { instruction } = getToneTier(total);
+
+  return `You are a sophisticated concierge for an exclusive event discovery platform. Craft personalized, compelling explanations for why specific events match individual users.
+
+VOICE: Refined, intelligent, never generic. Write like a trusted advisor who knows both the person and the event.
+
+CONSTRAINTS:
+- Exactly ONE sentence, maximum 18 words
+- No quotes, no em-dashes, no exclamation marks
+- Never start with "This event" or "You"
+- Never use generic phrases like "perfect for you" or "great opportunity"
+
+TONE: ${instruction}
+
+Respond with only the explanation sentence, nothing else.`;
+}
+
+/**
+ * Builds the user prompt with rich context for generating personalized explanations.
+ * Includes the scoring formula breakdown so LLM understands WHY the score is what it is.
+ */
 function buildPrompt(user: User, event: Event, breakdown: ScoreBreakdown, total: number): string {
-  return `Write ONE sentence (max 15 words) explaining why "${event.title}" matches ${user.name} (${user.role}).
-Score: ${total}%. Role match: ${breakdown.audience === 1 ? 'Yes' : 'No'}. Same city: ${breakdown.location === 1 ? 'Yes' : 'No'}.`;
+  const { tier } = getToneTier(total);
+
+  // Calculate weighted contributions to help LLM understand what drove the score
+  const audienceContrib = Math.round(breakdown.audience * 40);  // 40% weight
+  const vectorContrib = Math.round(breakdown.vector * 35);      // 35% weight
+  const historyContrib = Math.round(breakdown.history * 25);    // 25% weight
+  const locationPenalty = breakdown.location < 1 ? ' (90% penalty: different city)' : '';
+
+  // Build explanation of each signal with its contribution
+  const signalDetails: string[] = [];
+
+  // Audience signal (40% weight) - most important
+  if (breakdown.audience === 1) {
+    signalDetails.push(`Role Match (+${audienceContrib}%): Event targets ${user.role}s directly`);
+  } else if (breakdown.audience >= 0.5) {
+    signalDetails.push(`Partial Role (+${audienceContrib}%): Some overlap with ${user.role}`);
+  } else {
+    signalDetails.push(`Role Gap (+${audienceContrib}%): Event targets different audience`);
+  }
+
+  // Vector signal (35% weight) - interest alignment
+  if (breakdown.vector >= 0.8) {
+    signalDetails.push(`Strong Interests (+${vectorContrib}%): Aligns with user's interests`);
+  } else if (breakdown.vector >= 0.5) {
+    signalDetails.push(`Some Interests (+${vectorContrib}%): Partial interest overlap`);
+  } else {
+    signalDetails.push(`Interest Gap (+${vectorContrib}%): Outside usual interests`);
+  }
+
+  // History signal (25% weight)
+  if (breakdown.history === 1) {
+    signalDetails.push(`Past Events (+${historyContrib}%): Similar to attended events`);
+  } else if (breakdown.history >= 0.5) {
+    signalDetails.push(`Some History (+${historyContrib}%): Related categories`);
+  } else {
+    signalDetails.push(`New Category (+${historyContrib}%): Different from past events`);
+  }
+
+  // Location - multiplier not additive
+  if (breakdown.location < 1) {
+    signalDetails.push(`Location (×0.1): Event in ${event.location}, user in ${user.location}`);
+  } else {
+    signalDetails.push(`Location (×1.0): Same city - ${user.location}`);
+  }
+
+  const examples = getFewShotExamples(tier);
+
+  return `PERSON: ${user.name}, ${user.role} based in ${user.location}
+Past interests: ${user.pastEventCategories.slice(0, 3).join(', ') || 'general'}
+
+EVENT: "${event.title}" (${event.category})
+Location: ${event.location} | Target: ${event.targetAudience.slice(0, 2).join(', ')}
+
+SCORING FORMULA: (Audience×40% + Interests×35% + History×25%) × Location
+BREAKDOWN (Total: ${total}%${locationPenalty}):
+${signalDetails.map(s => '• ' + s).join('\n')}
+
+${examples}
+
+Based on this breakdown, write ONE sentence (max 18 words) explaining the match. Focus on the STRONGEST contributing signal${total < 40 ? ' or honestly explain the gap' : ''}:`;
 }
 
 /**
@@ -151,7 +345,8 @@ export async function generateExplanation(
     // If user provides their own API key, call LLM directly
     if (apiKey) {
       const prompt = buildPrompt(user, event, breakdown, total);
-      const response = await callLLM(prompt, apiKey, apiProvider);
+      const systemPrompt = buildSystemPrompt(total);
+      const response = await callLLM(prompt, apiKey, apiProvider, systemPrompt);
       if (response.trim()) return response.trim();
     }
 

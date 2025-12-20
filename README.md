@@ -17,7 +17,8 @@ No API key required! The demo uses 1,000 pre-computed explanations.
 - **25 User Personas** across Tech, Creative, Hospitality, Wellness, Finance, and Entertainment
 - **40 Curated Events** in NYC and LA
 - **1,000 Pre-computed Explanations** - works instantly without any API setup
-- **Multi-Provider LLM Support** - Gemini, OpenAI, or Anthropic for fresh explanations
+- **Multi-Provider LLM Support** - Gemini, OpenAI, Anthropic, or LM Studio (local) for fresh explanations
+- **Formula-Aware Prompts** - LLM receives full scoring breakdown to generate accurate explanations
 - **Role Aliasing** - CEO matches Founder events, VC matches Investor events, etc.
 - **Search & Filter** - find events by keyword, category, location, or score threshold
 - **Interactive Explainer** - "How Discovery Works" panel explains the scoring algorithm
@@ -72,21 +73,41 @@ Filters can be combined and cleared with one click.
 
 **Parameters:**
 - `apiKey` (optional) - Your LLM API key for fresh explanations
-- `apiProvider` (optional) - `"gemini"`, `"openai"`, or `"anthropic"` (default: `"gemini"`)
+- `apiProvider` (optional) - `"gemini"`, `"openai"`, `"anthropic"`, or `"lmstudio"` (default: `"gemini"`)
 
 ## LLM Providers
 
-| Provider | Model | Notes |
-|----------|-------|-------|
-| Gemini | gemini-1.5-flash | Default, fastest |
-| OpenAI | gpt-4o-mini | Good quality/cost balance |
-| Anthropic | claude-3-haiku | Fast, concise responses |
+| Provider | Model | API Key Required | Notes |
+|----------|-------|------------------|-------|
+| Gemini | gemini-1.5-flash | Yes | Default, fastest |
+| OpenAI | gpt-4o-mini | Yes | Good quality/cost balance |
+| Anthropic | claude-3-haiku | Yes | Fast, concise responses |
+| LM Studio | Local model | No | Runs at localhost:1234, 2min timeout |
 
 If API key fails, error is returned and system falls back to cached explanations.
 
+## Formula-Aware Prompts
+
+The LLM receives the complete scoring breakdown to generate accurate explanations:
+
+```
+SCORING FORMULA: (Audience×40% + Interests×35% + History×25%) × Location
+BREAKDOWN (Total: 72%):
+• Role Match (+40%): Event targets Creative Directors directly
+• Some Interests (+21%): Partial interest overlap
+• New Category (+0%): Different from past events
+• Location (×1.0): Same city - New York
+```
+
+This ensures explanations focus on the **strongest contributing signal** rather than generic statements. The LLM understands:
+- Exact weights for each signal
+- Each signal's contribution in percentage points
+- Location as a multiplier (×1.0 or ×0.1)
+- When to be enthusiastic vs honest based on score tier
+
 ## Explanation Resolution Order
 
-1. **User provides API key** -> Real-time LLM call (Gemini/OpenAI/Anthropic)
+1. **User provides API key** -> Real-time LLM call (Gemini/OpenAI/Anthropic/LM Studio)
 2. **API key fails** -> Return error message, fall through to cache
 3. **No API key + score >= 40%** -> Check pre-computed cache (1,000 entries)
 4. **No API key + score < 40%** -> Score-aware template (honest messaging)
@@ -127,7 +148,7 @@ src/
     |   |-- engine.ts               # Score aggregation
     |   +-- __tests__/              # 47 unit tests
     +-- llm/
-        |-- client.ts               # Multi-provider LLM client (Gemini/OpenAI/Anthropic)
+        |-- client.ts               # Multi-provider LLM client with formula-aware prompts
         +-- templates.ts            # Score-aware fallback explanations
 
 scripts/
