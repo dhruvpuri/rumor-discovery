@@ -91,18 +91,18 @@ If API key fails, error is returned and system falls back to cached explanations
 The LLM receives the complete scoring breakdown to generate accurate explanations:
 
 ```
-SCORING FORMULA: (Audience×40% + Interests×35% + History×25%) × Location
+SCORING FORMULA: (Audience*40% + Interests*35% + History*25%) * Location
 BREAKDOWN (Total: 72%):
-• Role Match (+40%): Event targets Creative Directors directly
-• Some Interests (+21%): Partial interest overlap
-• New Category (+0%): Different from past events
-• Location (×1.0): Same city - New York
+- Role Match (+40%): Event targets Creative Directors directly
+- Some Interests (+21%): Partial interest overlap
+- New Category (+0%): Different from past events
+- Location (x1.0): Same city - New York
 ```
 
 This ensures explanations focus on the **strongest contributing signal** rather than generic statements. The LLM understands:
 - Exact weights for each signal
 - Each signal's contribution in percentage points
-- Location as a multiplier (×1.0 or ×0.1)
+- Location as a multiplier (x1.0 or x0.1)
 - When to be enthusiastic vs honest based on score tier
 
 ## Explanation Resolution Order

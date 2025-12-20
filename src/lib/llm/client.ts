@@ -123,30 +123,33 @@ async function callLMStudio(prompt: string, systemPrompt: string): Promise<strin
 
 CRITICAL: Output ONLY the explanation sentence. No reasoning, no thinking tags, no preamble.`;
 
-  const res = await fetch('http://localhost:1234/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'local-model', // LM Studio ignores this, uses loaded model
-      messages: [
-        { role: 'system', content: localSystemPrompt },
-        { role: 'user', content: prompt },
-      ],
-      max_tokens: 100,
-      temperature: 0.7,
-    }),
-    signal: AbortSignal.timeout(120000), // 2 min timeout for local models
-  });
+  let res: Response;
+  try {
+    res = await fetch('http://localhost:1234/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'local-model', // LM Studio ignores this, uses loaded model
+        messages: [
+          { role: 'system', content: localSystemPrompt },
+          { role: 'user', content: prompt },
+        ],
+        max_tokens: 100,
+        temperature: 0.7,
+      }),
+      signal: AbortSignal.timeout(120000), // 2 min timeout for local models
+    });
+  } catch {
+    // fetch throws TypeError on connection failure (LM Studio not running)
+    lastApiKeyError = 'LM Studio not running - start it at localhost:1234';
+    throw new Error(lastApiKeyError);
+  }
 
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
-    if (res.status === 0 || errorData?.error?.message?.includes('ECONNREFUSED')) {
-      lastApiKeyError = 'LM Studio not running - start it at localhost:1234';
-    } else {
-      handleApiError(res.status, errorData?.error?.message || `HTTP ${res.status}`);
-    }
+    handleApiError(res.status, errorData?.error?.message || `HTTP ${res.status}`);
     throw new Error(lastApiKeyError || 'LM Studio error');
   }
 
