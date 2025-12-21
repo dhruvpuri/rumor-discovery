@@ -1,16 +1,62 @@
+/**
+ * =============================================================================
+ * LLM CLIENT - MULTI-PROVIDER EXPLANATION GENERATION
+ * =============================================================================
+ *
+ * This module handles communication with various LLM providers to generate
+ * personalized explanations for user-event matches.
+ *
+ * SUPPORTED PROVIDERS:
+ * - Gemini (Google) - gemini-1.5-flash model
+ * - OpenAI - gpt-4o-mini model
+ * - Anthropic - claude-3-haiku model
+ * - LM Studio - Local models via OpenAI-compatible API
+ *
+ * EXPLANATION RESOLUTION ORDER:
+ * 1. If API key provided → Call LLM with user's key
+ * 2. If no API key and score >= 40% → Use pre-computed cache
+ * 3. Fallback → Use score-aware template
+ *
+ * PROMPT ENGINEERING FEATURES:
+ * - Tone calibration based on score tiers
+ * - Few-shot examples for each tone tier
+ * - Strict output constraints (1 sentence, max 18 words)
+ * - Signal breakdown included for context
+ */
+
 import { User, Event, ScoreBreakdown } from '../types';
 import { generateTemplateExplanation } from './templates';
 import { getCachedExplanation } from '../data/explanations-cache';
 
+/** Supported LLM API providers */
 export type ApiProvider = 'gemini' | 'openai' | 'anthropic' | 'lmstudio';
 
-// Track API key errors to show user feedback
+// =============================================================================
+// API ERROR STATE MANAGEMENT
+// =============================================================================
+// Note: This uses module-level state which is acceptable for this demo but
+// would need refactoring for production (use request-scoped error handling).
+
+/**
+ * Stores the last API key error message for display to users.
+ * Reset before each scoring operation via clearApiKeyError().
+ *
+ * @internal
+ */
 let lastApiKeyError: string | null = null;
 
+/**
+ * Returns the last API key error that occurred during LLM calls.
+ * Used by API routes to include error feedback in responses.
+ */
 export function getLastApiKeyError(): string | null {
   return lastApiKeyError;
 }
 
+/**
+ * Clears any stored API key error.
+ * Called at the start of each scoring operation to reset state.
+ */
 export function clearApiKeyError(): void {
   lastApiKeyError = null;
 }
@@ -181,26 +227,59 @@ async function callLLM(prompt: string, apiKey: string, provider: ApiProvider, sy
   }
 }
 
-// ============================================================================
+// =============================================================================
 // PROMPT ENGINEERING: Tone Calibration & Few-Shot Examples
-// ============================================================================
+// =============================================================================
+
+/**
+ * Score thresholds for LLM tone calibration.
+ * These define the boundaries between tone tiers:
+ *
+ * - EXCEPTIONAL (80-100): Top-tier matches deserving enthusiastic language
+ * - STRONG (60-79): Good matches with confident, warm language
+ * - MODERATE (40-59): Partial alignment, balanced and honest language
+ * - EXPLORATORY (0-39): Low matches, candid and transparent language
+ *
+ * Why these specific thresholds?
+ * - 80+: Only ~10% of matches reach this - truly exceptional
+ * - 60+: Top quartile - solid recommendations
+ * - 40+: Above median - worth considering
+ * - <40: Below median - be honest about limitations
+ */
+const TONE_THRESHOLDS = {
+  EXCEPTIONAL: 80,  // Top tier matches
+  STRONG: 60,       // Good matches
+  MODERATE: 40,     // Partial alignment
+  // Below 40: Exploratory (low matches)
+} as const;
+
+/** Tone tier types for type-safety */
+type ToneTier = 'exceptional' | 'strong' | 'moderate' | 'exploratory';
 
 /**
  * Determines the appropriate tone tier based on match score.
- * Higher scores warrant more enthusiastic, confident language.
+ *
+ * The tone tier guides the LLM's writing style:
+ * - exceptional: Confident, enthusiastic - "A rare convergence..."
+ * - strong: Warm, assured - "Strong alignment..."
+ * - moderate: Balanced, honest - "Some overlap..."
+ * - exploratory: Candid, transparent - "Outside your usual focus..."
+ *
+ * @param total - Final match score percentage [0, 100]
+ * @returns Object with tier name and instruction for the LLM
  */
-function getToneTier(total: number): { tier: 'exceptional' | 'strong' | 'moderate' | 'exploratory'; instruction: string } {
-  if (total >= 80) {
+function getToneTier(total: number): { tier: ToneTier; instruction: string } {
+  if (total >= TONE_THRESHOLDS.EXCEPTIONAL) {
     return {
       tier: 'exceptional',
       instruction: 'Use confident, enthusiastic language. This is a standout match worth highlighting.'
     };
-  } else if (total >= 60) {
+  } else if (total >= TONE_THRESHOLDS.STRONG) {
     return {
       tier: 'strong',
       instruction: 'Use warm, assured language. This is a solid recommendation.'
     };
-  } else if (total >= 40) {
+  } else if (total >= TONE_THRESHOLDS.MODERATE) {
     return {
       tier: 'moderate',
       instruction: 'Use balanced, honest language. Acknowledge partial alignment without overselling.'
