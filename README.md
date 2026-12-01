@@ -69,11 +69,13 @@ Filters can be combined and cleared with one click.
 |----------|--------|------|-------------|
 | `/api/users` | GET | - | List all 25 user personas |
 | `/api/match` | POST | `{ userId, apiKey?, apiProvider? }` | Get ranked events for a user |
-| `/api/match/event` | POST | `{ eventId, apiKey?, apiProvider? }` | Get ranked users for an event |
+| `/api/match/event` | POST | `{ eventId, apiKey? }` | Get ranked users for an event |
 
 **Parameters:**
 - `apiKey` (optional) - Your LLM API key for fresh explanations
-- `apiProvider` (optional) - `"gemini"`, `"openai"`, `"anthropic"`, or `"lmstudio"` (default: `"gemini"`)
+- `apiProvider` (optional, `/api/match` only) - `"gemini"`, `"openai"`, `"anthropic"`, or `"lmstudio"` (default: `"gemini"`)
+
+`/api/match/event` ignores `apiProvider`: it reads only `eventId` and `apiKey`, and any `apiKey` is sent to Gemini.
 
 ## LLM Providers
 
@@ -82,9 +84,13 @@ Filters can be combined and cleared with one click.
 | Gemini | gemini-1.5-flash | Yes | Default, fastest |
 | OpenAI | gpt-4o-mini | Yes | Good quality/cost balance |
 | Anthropic | claude-3-haiku | Yes | Fast, concise responses |
-| LM Studio | Local model | No | Runs at localhost:1234, 2min timeout |
+| LM Studio | Local model | No real key (see below) | Runs at localhost:1234, 2min timeout |
 
-If API key fails, error is returned and system falls back to cached explanations.
+LM Studio needs no real key, but the engine only calls an LLM when `apiKey` has a value. For direct calls to `/api/match` with `"apiProvider": "lmstudio"`, send any non-empty string as `apiKey` (the UI sends `"local"`). The value itself is not used.
+
+With LM Studio, only the 5 highest-scoring events get a local LLM explanation (`LOCAL_LLM_TOP_N` in `src/lib/scoring/engine.ts`). The rest use the cache or templates.
+
+If an API call fails, that explanation falls back to the score-aware template. The cache is only used when no `apiKey` is supplied.
 
 ## Formula-Aware Prompts
 
@@ -108,7 +114,7 @@ This ensures explanations focus on the **strongest contributing signal** rather 
 ## Explanation Resolution Order
 
 1. **User provides API key** -> Real-time LLM call (Gemini/OpenAI/Anthropic/LM Studio)
-2. **API key fails** -> Return error message, fall through to cache
+2. **API key fails** -> Error message recorded, explanation falls through to the template (the cache is skipped when a key was supplied)
 3. **No API key + score >= 40%** -> Check pre-computed cache (1,000 entries)
 4. **No API key + score < 40%** -> Score-aware template (honest messaging)
 5. **Cache miss** -> Template-based fallback
